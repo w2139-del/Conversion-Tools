@@ -182,8 +182,52 @@ for key in ["saved_polygons", "map_markers", "registered_marker_coords"]:
 st.sidebar.header("⚙️ 変換設定")
 zone = st.sidebar.selectbox("系番号 (1-19系)", list(range(1, 20)), index=8)
 use_geoid = st.sidebar.selectbox("ジオイドモデル", ["日本のジオイド2011", "ジオイド2024", "使用しない"], index=1)
-is_antenna = st.sidebar.checkbox("アンテナ高(1.803m)加算", value=True)
-offset_val = 1.803 if (is_antenna and use_geoid != "使用しない") else 0.0
+# --- アンテナ高加算 ---
+ANT_RTK2_H = 1.803          # D-RTK2 アンテナ高
+ANT_RTK3_FIX = 0.105        # D-RTK3 固定オフセット
+ANT_RTK3_POLE_DEFAULT = 1.480  # D-RTK3 ポール高（デフォルト値・任意入力可）
+
+for _k, _v in {"ant_rtk2": True, "ant_rtk3": False, "ant_rtk3_fix": True, "ant_rtk3_pole": True}.items():
+    if _k not in st.session_state: st.session_state[_k] = _v
+
+def _on_ant_rtk2():
+    # D-RTK2 と D-RTK3 は排他
+    if st.session_state.ant_rtk2:
+        st.session_state.ant_rtk3 = False
+
+def _on_ant_rtk3():
+    # D-RTK3 を選ぶと内訳の両方に自動でチェックが入る（後から個別に外せる）
+    if st.session_state.ant_rtk3:
+        st.session_state.ant_rtk2 = False
+        st.session_state.ant_rtk3_fix = True
+        st.session_state.ant_rtk3_pole = True
+
+st.sidebar.markdown("**アンテナ高加算**")
+st.sidebar.checkbox(f"D-RTK2 ({ANT_RTK2_H:.3f}m)", key="ant_rtk2", on_change=_on_ant_rtk2)
+st.sidebar.checkbox("D-RTK3", key="ant_rtk3", on_change=_on_ant_rtk3)
+_pole_now = st.session_state.get("ant_rtk3_pole_val", ANT_RTK3_POLE_DEFAULT)
+_ac1, _ac2 = st.sidebar.columns(2)
+_ac1.checkbox(f"{ANT_RTK3_FIX:.3f}m", key="ant_rtk3_fix", disabled=not st.session_state.ant_rtk3)
+_ac2.checkbox(f"{_pole_now:.3f}m", key="ant_rtk3_pole", disabled=not st.session_state.ant_rtk3)
+pole_h = st.sidebar.number_input("D-RTK3 ポール高 (m)", value=ANT_RTK3_POLE_DEFAULT, min_value=0.0, step=0.001, format="%.3f", key="ant_rtk3_pole_val", disabled=not (st.session_state.ant_rtk3 and st.session_state.ant_rtk3_pole))
+
+_ant_parts, _ant_name = [], ""
+if st.session_state.ant_rtk2:
+    _ant_parts, _ant_name = [ANT_RTK2_H], "D-RTK2"
+elif st.session_state.ant_rtk3:
+    _ant_name = "D-RTK3"
+    if st.session_state.ant_rtk3_fix: _ant_parts.append(ANT_RTK3_FIX)
+    if st.session_state.ant_rtk3_pole: _ant_parts.append(float(pole_h))
+
+_ant_on = bool(_ant_parts) and use_geoid != "使用しない"
+offset_val = round(sum(_ant_parts), 4) if _ant_on else 0.0
+if _ant_on:
+    _inner = "+".join(f"{p:.3f}m" for p in _ant_parts)
+    antenna_label = f"{_ant_name} ({_inner}={offset_val:.3f}m)" if len(_ant_parts) > 1 else f"{_ant_name} ({_inner})"
+else:
+    antenna_label = "なし"
+st.sidebar.caption(f"加算アンテナ高: {antenna_label}")
+
 map_type = st.sidebar.radio("背景地図", ["航空写真", "標準地図"])
 
 st.sidebar.markdown("---")
@@ -214,12 +258,12 @@ st.sidebar.subheader("📍 マーカー追加")
 _new_m = [m for m in st.session_state.map_markers if (round(m[0], 8), round(m[1], 8)) not in st.session_state.registered_marker_coords]
 if _new_m and st.sidebar.button("➕ マーカーを変換リストに追加", type="primary"):
     _t_inv = Transformer.from_crs("EPSG:4326", f"EPSG:{6668 + zone}", always_xy=True)
-    _ext = st.session_state.get("result", pd.DataFrame(columns=["点名", "X", "Y", "標高H", "緯度", "経度", "ジオイド高", "楕円体高", "適用モデル"]))
+    _ext = st.session_state.get("result", pd.DataFrame(columns=["点名", "X", "Y", "標高H", "緯度", "経度", "ジオイド高", "楕円体高", "適用モデル", "アンテナ高"]))
     _rows = []
     for la, lo in _new_m:
         y_v, x_v = _t_inv.transform(lo, la)
         gh = get_geoid_height(la, lo, use_geoid)
-        _rows.append({"点名": f"Click_{len(_ext)+len(_rows)+1}", "X": round(x_v, 4), "Y": round(y_v, 4), "標高H": 0.0, "緯度": la, "経度": lo, "ジオイド高": gh, "楕円体高": round(0.0 + gh + offset_val, 4), "適用モデル": use_geoid})
+        _rows.append({"点名": f"Click_{len(_ext)+len(_rows)+1}", "X": round(x_v, 4), "Y": round(y_v, 4), "標高H": 0.0, "緯度": la, "経度": lo, "ジオイド高": gh, "楕円体高": round(0.0 + gh + offset_val, 4), "適用モデル": use_geoid, "アンテナ高": antenna_label})
         st.session_state.registered_marker_coords.append((round(la, 8), round(lo, 8)))
     st.session_state.result = pd.concat([_ext, pd.DataFrame(_rows)], ignore_index=True)
     st.rerun()
@@ -232,7 +276,7 @@ def run_calc(input_df):
     if input_df.empty: return
     lons, lats = transformer.transform(input_df["Y"].values, input_df["X"].values)
     ghs = [get_geoid_height(la, lo, use_geoid) for la, lo in zip(lats, lons)]
-    st.session_state.result = pd.DataFrame({"点名": input_df["点名"], "X": input_df["X"], "Y": input_df["Y"], "標高H": input_df["H"], "緯度": lats, "経度": lons, "ジオイド高": ghs, "楕円体高": input_df["H"].values + np.array(ghs) + offset_val, "適用モデル": use_geoid})
+    st.session_state.result = pd.DataFrame({"点名": input_df["点名"], "X": input_df["X"], "Y": input_df["Y"], "標高H": input_df["H"], "緯度": lats, "経度": lons, "ジオイド高": ghs, "楕円体高": input_df["H"].values + np.array(ghs) + offset_val, "適用モデル": use_geoid, "アンテナ高": antenna_label})
     st.rerun()
 
 with tab1:
