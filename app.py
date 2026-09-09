@@ -8,12 +8,36 @@ from folium.plugins import Draw
 from streamlit_folium import st_folium
 import os
 import time
+import inspect
 
 # --- 1. ページ基本設定 ---
 st.set_page_config(page_title="緯度経度変換ツール", layout="wide")
 st.title("緯度経度変換ツール")
 
 # --- 2. ユーティリティ関数 ---
+_WIDTH_KW_CACHE = {}
+
+def w_full(func):
+    """「幅いっぱいに広げる」指定を、Streamlitのバージョンに合わせて自動で切り替える。
+
+    新API (width="stretch") と旧API (use_container_width=True) は
+    ウィジェットごとに対応時期が異なるため、実際の引数定義を見て判定する。
+    width の既定値が文字列なら新API、そうでなければ旧APIとみなす。
+    """
+    key = getattr(func, "__qualname__", str(func))
+    if key not in _WIDTH_KW_CACHE:
+        kw = {"use_container_width": True}
+        try:
+            params = inspect.signature(func).parameters
+            if "width" in params and isinstance(params["width"].default, str):
+                kw = {"width": "stretch"}
+            elif "use_container_width" not in params:
+                kw = {}
+        except (TypeError, ValueError):
+            pass
+        _WIDTH_KW_CACHE[key] = kw
+    return _WIDTH_KW_CACHE[key]
+
 def decimal_to_dms(deg):
     """10進法度をDMS形式(度分秒)の文字列に変換"""
     d = int(deg)
@@ -244,13 +268,13 @@ if "result" in st.session_state:
         # 【修正箇所】Excelでの表示切れを防ぐため、精度を .9f (小数点以下9桁) に変更
         for c in ["緯度", "経度"]: disp_csv[c] = disp_csv[c].map(lambda x: f"{x:.9f}")
     for c in ["ジオイド高", "楕円体高", "X", "Y", "標高H"]: disp_csv[c] = disp_csv[c].map(lambda x: f"{x:.4f}")
-    st.sidebar.download_button(label="📊 CSVを保存", data=disp_csv.to_csv(index=False).encode("utf-8-sig"), file_name=f"result_{int(time.time())}.csv", mime="text/csv", use_container_width=True)
+    st.sidebar.download_button(label="📊 CSVを保存", data=disp_csv.to_csv(index=False).encode("utf-8-sig"), file_name=f"result_{int(time.time())}.csv", mime="text/csv", **w_full(st.sidebar.download_button))
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("🌍 KML保存")
 kml_export_type = st.sidebar.selectbox("KML出力対象", ["ポイントと図形の両方", "ポイントのみ", "図形のみ"], index=0)
 kml_bytes = build_kml(st.session_state.get("result"), kml_export_type, st.session_state.saved_polygons)
-st.sidebar.download_button(label="🌍 KMLを保存", data=kml_bytes, file_name=f"spatial_data_{int(time.time())}.kml", mime="application/vnd.google-earth.kml+xml", use_container_width=True)
+st.sidebar.download_button(label="🌍 KMLを保存", data=kml_bytes, file_name=f"spatial_data_{int(time.time())}.kml", mime="application/vnd.google-earth.kml+xml", **w_full(st.sidebar.download_button))
 
 # マーカー追加
 st.sidebar.markdown("---")
@@ -309,7 +333,7 @@ if "result" in st.session_state:
         # 【修正箇所】画面表示も一貫性を持たせるため .9f に変更
         res_disp["緯度"], res_disp["経度"] = res_disp["緯度"].map(lambda x: f"{x:.9f}"), res_disp["経度"].map(lambda x: f"{x:.9f}")
     for c in ["ジオイド高", "楕円体高", "X", "Y", "標高H"]: res_disp[c] = res_disp[c].map(lambda x: f"{x:.4f}")
-    st.dataframe(res_disp, use_container_width=True)
+    st.dataframe(res_disp, **w_full(st.dataframe))
     c_lat, c_lon, zoom = st.session_state.result["緯度"].mean(), st.session_state.result["経度"].mean(), 18
 else:
     c_lat, c_lon, zoom = 37.7616, 140.4760, 14
