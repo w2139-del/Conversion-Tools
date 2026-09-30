@@ -268,6 +268,8 @@ if "result" in st.session_state:
         # 【修正箇所】Excelでの表示切れを防ぐため、精度を .9f (小数点以下9桁) に変更
         for c in ["緯度", "経度"]: disp_csv[c] = disp_csv[c].map(lambda x: f"{x:.9f}")
     for c in ["ジオイド高", "楕円体高", "X", "Y", "標高H"]: disp_csv[c] = disp_csv[c].map(lambda x: f"{x:.4f}")
+    # 【追加】アンテナ高を加算した結果がある場合は列名を「楕円体高+アンテナ高」に切り替え
+    if (res_data["アンテナ高"] != "なし").any(): disp_csv = disp_csv.rename(columns={"楕円体高": "楕円体高+アンテナ高"})
     st.sidebar.download_button(label="📊 CSVを保存", data=disp_csv.to_csv(index=False).encode("utf-8-sig"), file_name=f"result_{int(time.time())}.csv", mime="text/csv", **w_full(st.sidebar.download_button))
 
 st.sidebar.markdown("---")
@@ -333,7 +335,20 @@ if "result" in st.session_state:
         # 【修正箇所】画面表示も一貫性を持たせるため .9f に変更
         res_disp["緯度"], res_disp["経度"] = res_disp["緯度"].map(lambda x: f"{x:.9f}"), res_disp["経度"].map(lambda x: f"{x:.9f}")
     for c in ["ジオイド高", "楕円体高", "X", "Y", "標高H"]: res_disp[c] = res_disp[c].map(lambda x: f"{x:.4f}")
-    st.dataframe(res_disp, **w_full(st.dataframe))
+    # 【追加】アンテナ高を加算した結果がある場合は列名を「楕円体高+アンテナ高」に切り替え
+    if (st.session_state.result["アンテナ高"] != "なし").any(): res_disp = res_disp.rename(columns={"楕円体高": "楕円体高+アンテナ高"})
+    # 【追加】結果一覧から不要な行を削除する機能（「削除」にチェック → 削除ボタン）
+    if "del_ver" not in st.session_state: st.session_state.del_ver = 0
+    res_disp.insert(0, "削除", False)
+    _editor = getattr(st, "data_editor", None) or st.experimental_data_editor
+    _edited = _editor(res_disp, disabled=[c for c in res_disp.columns if c != "削除"], key=f"res_editor_{st.session_state.del_ver}", **w_full(_editor))
+    _del_idx = _edited.index[_edited["削除"].astype(bool)]
+    if st.button(f"🗑 チェックした結果を削除 ({len(_del_idx)}件)", key="del_rows_btn", disabled=len(_del_idx) == 0):
+        _remain = st.session_state.result.drop(index=_del_idx).reset_index(drop=True)
+        if _remain.empty: del st.session_state["result"]
+        else: st.session_state.result = _remain
+        st.session_state.del_ver += 1
+        st.rerun()
     c_lat, c_lon, zoom = st.session_state.result["緯度"].mean(), st.session_state.result["経度"].mean(), 18
 else:
     c_lat, c_lon, zoom = 37.7616, 140.4760, 14
