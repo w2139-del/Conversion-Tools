@@ -9,6 +9,9 @@ from streamlit_folium import st_folium
 import os
 import time
 import inspect
+import html
+import json
+import streamlit.components.v1 as components
 
 # --- 1. ページ基本設定 ---
 st.set_page_config(page_title="緯度経度変換ツール", layout="wide")
@@ -196,6 +199,70 @@ def build_kml(res_data, kml_export_type, non_point_features):
     lines.append("</kml>")
     return "\n".join(lines).encode("utf-8")
 
+PRINT_NUM_COLS = {"X", "Y", "標高H", "緯度", "経度", "ジオイド高", "楕円体高", "楕円体高+アンテナ高"}
+
+def build_print_html(df, meta):
+    """座標変換結果一覧だけの印刷用HTMLを生成（A4横・ヘッダー行は各ページに繰り返し）"""
+    esc = lambda v: html.escape(str(v))
+    cols = list(df.columns)
+    head = "<th>No.</th>" + "".join(f"<th>{esc(c)}</th>" for c in cols)
+    body = []
+    for i, (_, r) in enumerate(df.iterrows(), start=1):
+        tds = "".join(f'<td class="num">{esc(r[c])}</td>' if c in PRINT_NUM_COLS else f"<td>{esc(r[c])}</td>" for c in cols)
+        body.append(f'<tr><td class="num">{i}</td>{tds}</tr>')
+    meta_html = "".join(f"<span>{esc(k)}: {esc(v)}</span>" for k, v in meta.items())
+    return f"""<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><title>座標変換結果一覧</title>
+<style>
+@page {{ size: A4 landscape; margin: 10mm; }}
+body {{ font-family: "Yu Gothic", "Meiryo", "Hiragino Sans", sans-serif; color: #000; margin: 16px; font-size: 10px; }}
+h1 {{ font-size: 16px; margin: 0 0 6px; }}
+.meta {{ display: flex; flex-wrap: wrap; gap: 2px 18px; margin-bottom: 8px; font-size: 10px; }}
+table {{ border-collapse: collapse; width: 100%; }}
+th, td {{ border: 1px solid #555; padding: 2px 4px; }}
+th {{ background: #eee; white-space: nowrap; }}
+td.num {{ text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }}
+thead {{ display: table-header-group; }}
+tr {{ page-break-inside: avoid; break-inside: avoid; }}
+.toolbar {{ margin-bottom: 12px; }}
+.toolbar button {{ font-size: 13px; padding: 4px 14px; margin-right: 6px; cursor: pointer; }}
+@media print {{
+  .toolbar {{ display: none; }}
+  body {{ margin: 0; }}
+  th {{ -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+}}
+</style></head><body>
+<div class="toolbar"><button onclick="window.print()">🖨 印刷</button><button onclick="window.close()">閉じる</button></div>
+<h1>座標変換結果一覧</h1>
+<div class="meta">{meta_html}<span>出力日時: __PRINTED_AT__</span></div>
+<table><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>
+</body></html>"""
+
+def render_print_button(print_html, label="🖨 変換リストを印刷"):
+    """押すと別ウィンドウに一覧だけを開いて印刷ダイアログを表示するボタン"""
+    payload = json.dumps(print_html, ensure_ascii=False).replace("</", "<\\/")
+    btn_html = f"""
+<style>
+html, body {{ margin: 0; padding: 0; background: transparent; }}
+#pb {{ font-family: "Source Sans Pro", "Yu Gothic", "Meiryo", sans-serif; font-size: 14px; padding: 6px 14px;
+      border: 1px solid rgba(49, 51, 63, 0.2); border-radius: 8px; background: #fff; color: rgb(49, 51, 63); cursor: pointer; }}
+#pb:hover {{ border-color: #ff4b4b; color: #ff4b4b; }}
+</style>
+<button id="pb">{html.escape(label)}</button>
+<script>
+const PRINT_DOC = {payload};
+document.getElementById("pb").addEventListener("click", function () {{
+  const doc = PRINT_DOC.replace("__PRINTED_AT__", new Date().toLocaleString("ja-JP"));
+  const w = window.open("", "_blank");
+  if (!w) {{ alert("ポップアップがブロックされました。ブラウザでこのサイトのポップアップを許可してください。"); return; }}
+  w.document.open(); w.document.write(doc); w.document.close();
+  w.focus();
+  setTimeout(function () {{ w.print(); }}, 400);
+}});
+</script>"""
+    # 新しいStreamlitでは st.iframe、古いバージョンでは components.html を使う
+    if hasattr(st, "iframe"): st.iframe(btn_html, height=48)
+    else: components.html(btn_html, height=48)
+
 # =============================================================================
 # 初期化
 # =============================================================================
@@ -209,9 +276,15 @@ use_geoid = st.sidebar.selectbox("ジオイドモデル", ["日本のジオイ�
 # --- アンテナ高加算 ---
 ANT_RTK2_H = 1.803          # D-RTK2 アンテナ高
 ANT_RTK3_FIX = 0.105        # D-RTK3 固定オフセット
-ANT_RTK3_POLE_DEFAULT = 1.480  # D-RTK3 ポール高（デフォルト値・任意入力可）
+# D-RTK3 ポール高の選択肢（None は任意入力）
+ANT_RTK3_POLES = {"myzox": 1.480, "Leica": 1.305, "任意": None}
+ANT_RTK3_POLE_DEFAULT = 1.480  # 任意入力欄の初期値
 
-for _k, _v in {"ant_rtk2": True, "ant_rtk3": False, "ant_rtk3_fix": True, "ant_rtk3_pole": True}.items():
+def _pole_label(k):
+    v = ANT_RTK3_POLES[k]
+    return f"{v:.3f}m ({k})" if v is not None else "任意"
+
+for _k, _v in {"ant_rtk2": True, "ant_rtk3": False, "ant_rtk3_fix": True, "ant_rtk3_pole": True, "ant_rtk3_pole_type": "myzox"}.items():
     if _k not in st.session_state: st.session_state[_k] = _v
 
 def _on_ant_rtk2():
@@ -229,24 +302,33 @@ def _on_ant_rtk3():
 st.sidebar.markdown("**アンテナ高加算**")
 st.sidebar.checkbox(f"D-RTK2 ({ANT_RTK2_H:.3f}m)", key="ant_rtk2", on_change=_on_ant_rtk2)
 st.sidebar.checkbox("D-RTK3", key="ant_rtk3", on_change=_on_ant_rtk3)
-_pole_now = st.session_state.get("ant_rtk3_pole_val", ANT_RTK3_POLE_DEFAULT)
+_rtk3_on = st.session_state.ant_rtk3
+_pole_type = st.session_state.ant_rtk3_pole_type
+_pole_preset = ANT_RTK3_POLES.get(_pole_type)
+_pole_now = _pole_preset if _pole_preset is not None else st.session_state.get("ant_rtk3_pole_val", ANT_RTK3_POLE_DEFAULT)
 _ac1, _ac2 = st.sidebar.columns(2)
-_ac1.checkbox(f"{ANT_RTK3_FIX:.3f}m", key="ant_rtk3_fix", disabled=not st.session_state.ant_rtk3)
-_ac2.checkbox(f"{_pole_now:.3f}m", key="ant_rtk3_pole", disabled=not st.session_state.ant_rtk3)
-pole_h = st.sidebar.number_input("D-RTK3 ポール高 (m)", value=ANT_RTK3_POLE_DEFAULT, min_value=0.0, step=0.001, format="%.3f", key="ant_rtk3_pole_val", disabled=not (st.session_state.ant_rtk3 and st.session_state.ant_rtk3_pole))
+_ac1.checkbox(f"{ANT_RTK3_FIX:.3f}m", key="ant_rtk3_fix", disabled=not _rtk3_on)
+_ac2.checkbox(f"{_pole_now:.3f}m", key="ant_rtk3_pole", disabled=not _rtk3_on)
+# 【追加】ポール高の選択（myzox / Leica / 任意）
+_pole_sel_on = _rtk3_on and st.session_state.ant_rtk3_pole
+st.sidebar.radio("D-RTK3 ポール高", list(ANT_RTK3_POLES), format_func=_pole_label, key="ant_rtk3_pole_type", disabled=not _pole_sel_on)
+_pole_free = st.sidebar.number_input("任意ポール高 (m)", value=ANT_RTK3_POLE_DEFAULT, min_value=0.0, step=0.001, format="%.3f", key="ant_rtk3_pole_val", disabled=not (_pole_sel_on and _pole_type == "任意"))
+pole_h = _pole_preset if _pole_preset is not None else float(_pole_free)
 
-_ant_parts, _ant_name = [], ""
+_ant_parts, _ant_strs, _ant_name = [], [], ""
 if st.session_state.ant_rtk2:
-    _ant_parts, _ant_name = [ANT_RTK2_H], "D-RTK2"
-elif st.session_state.ant_rtk3:
+    _ant_parts, _ant_strs, _ant_name = [ANT_RTK2_H], [f"{ANT_RTK2_H:.3f}m"], "D-RTK2"
+elif _rtk3_on:
     _ant_name = "D-RTK3"
-    if st.session_state.ant_rtk3_fix: _ant_parts.append(ANT_RTK3_FIX)
-    if st.session_state.ant_rtk3_pole: _ant_parts.append(float(pole_h))
+    if st.session_state.ant_rtk3_fix:
+        _ant_parts.append(ANT_RTK3_FIX); _ant_strs.append(f"{ANT_RTK3_FIX:.3f}m")
+    if st.session_state.ant_rtk3_pole:
+        _ant_parts.append(float(pole_h)); _ant_strs.append(f"{pole_h:.3f}m({_pole_type})")
 
 _ant_on = bool(_ant_parts) and use_geoid != "使用しない"
 offset_val = round(sum(_ant_parts), 4) if _ant_on else 0.0
 if _ant_on:
-    _inner = "+".join(f"{p:.3f}m" for p in _ant_parts)
+    _inner = "+".join(_ant_strs)
     antenna_label = f"{_ant_name} ({_inner}={offset_val:.3f}m)" if len(_ant_parts) > 1 else f"{_ant_name} ({_inner})"
 else:
     antenna_label = "なし"
@@ -339,6 +421,7 @@ if "result" in st.session_state:
     if (st.session_state.result["アンテナ高"] != "なし").any(): res_disp = res_disp.rename(columns={"楕円体高": "楕円体高+アンテナ高"})
     # 【追加】結果一覧から不要な行を削除する機能（「削除」にチェック → 削除ボタン）
     if "del_ver" not in st.session_state: st.session_state.del_ver = 0
+    res_print = res_disp.copy()  # 【追加】印刷用（「削除」列を含まない一覧）
     res_disp.insert(0, "削除", False)
     _editor = getattr(st, "data_editor", None) or st.experimental_data_editor
     _edited = _editor(res_disp, disabled=[c for c in res_disp.columns if c != "削除"], key=f"res_editor_{st.session_state.del_ver}", **w_full(_editor))
@@ -349,6 +432,12 @@ if "result" in st.session_state:
         else: st.session_state.result = _remain
         st.session_state.del_ver += 1
         st.rerun()
+    # 【追加】変換リストのみを印刷
+    render_print_button(build_print_html(res_print, {
+        "系番号": f"第{zone}系",
+        "緯度経度形式": latlon_format,
+        "点数": f"{len(res_print)}点",
+    }))
     c_lat, c_lon, zoom = st.session_state.result["緯度"].mean(), st.session_state.result["経度"].mean(), 18
 else:
     c_lat, c_lon, zoom = 37.7616, 140.4760, 14
